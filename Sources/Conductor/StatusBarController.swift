@@ -111,7 +111,6 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     func applyCollapsed(_ collapsed: Bool) {
         separatorItem.length = collapsed ? Self.collapsedLength : Self.expandedLength
-        mainItem.button?.appearsDisabled = collapsed
     }
 
     /// Separator frame in global CoreGraphics coordinates (origin top-left).
