@@ -214,6 +214,12 @@ private struct IconRow: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(maxWidth: 24, maxHeight: 18)
+            } else if let systemItemIcon = icon.systemItemIcon {
+                Image(nsImage: systemItemIcon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .foregroundStyle(.white)
+                    .frame(width: 16, height: 16)
             } else if let appIcon = icon.appIcon {
                 Image(nsImage: appIcon)
                     .resizable()

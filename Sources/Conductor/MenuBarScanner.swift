@@ -6,6 +6,11 @@ struct MenuBarIcon: Identifiable, Equatable {
     let id: String
     let pid: pid_t
     let appName: String
+    /// Accessibility identifier of the status item. Unlike its displayed
+    /// name, this remains stable when the system language changes.
+    let axIdentifier: String?
+    /// Bundle identifier of the process exposing the status item.
+    let ownerBundleIdentifier: String?
     /// Frame in global CoreGraphics coordinates (origin top-left).
     let frame: CGRect
     /// False for items the window server pins in place (Control Center,
@@ -20,6 +25,84 @@ struct MenuBarIcon: Identifiable, Equatable {
 
     var appIcon: NSImage? {
         NSRunningApplication(processIdentifier: pid)?.icon
+    }
+
+    /// A functional icon for Apple's built-in menu extras. Most of these are
+    /// exposed by the same Control Center process, whose application icon is
+    /// not representative of the individual Wi-Fi, Battery, Focus, etc. item.
+    var systemItemIcon: NSImage? {
+        guard Self.systemMenuExtraBundleIdentifiers.contains(ownerBundleIdentifier ?? "")
+                || (axIdentifier?.hasPrefix("com.apple.menuextra.") == true),
+              let image = Self.systemItemIcon(
+                identifier: axIdentifier?.lowercased() ?? "",
+                name: appName.lowercased()
+              )
+        else { return nil }
+
+        // Work on a copy because named AppKit images may be shared globally.
+        let copy = image.copy() as? NSImage ?? image
+        copy.isTemplate = true
+        return copy
+    }
+
+    private static let systemMenuExtraBundleIdentifiers: Set<String> = [
+        "com.apple.controlcenter",
+        "com.apple.systemuiserver",
+    ]
+
+    private static func systemItemIcon(identifier: String, name: String) -> NSImage? {
+        let key = identifier + " " + name
+
+        // Bluetooth has an AppKit template image but no Bluetooth SF Symbol.
+        if key.contains("bluetooth") {
+            return NSImage(named: NSImage.Name("NSBluetoothTemplate"))
+        }
+
+        let symbolName: String?
+        switch key {
+        case let value where value.contains("airport") || value.contains("wi-fi")
+            || value.contains("wifi") || value.contains("wi‑fi"):
+            symbolName = "wifi"
+        case let value where value.contains("focus") || value.contains("do not disturb")
+            || value.contains("集中モード") || value.contains("おやすみモード"):
+            symbolName = "moon.fill"
+        case let value where value.contains("battery") || value.contains("バッテリー"):
+            symbolName = "battery.100"
+        case let value where value.contains("controlcenter") || value.contains("control center")
+            || value.contains("コントロールセンター"):
+            symbolName = "switch.2"
+        case let value where value.contains("volume") || value.contains("sound")
+            || value.contains("サウンド") || value.contains("音量"):
+            symbolName = "speaker.wave.2.fill"
+        case let value where value.contains("nowplaying") || value.contains("now playing")
+            || value.contains("再生中"):
+            symbolName = "play.fill"
+        case let value where value.contains("screenmirroring") || value.contains("screen mirroring")
+            || value.contains("display") || value.contains("画面ミラーリング"):
+            symbolName = "rectangle.on.rectangle"
+        case let value where value.contains("vpn"):
+            symbolName = "lock.shield"
+        case let value where value.contains("user") || value.contains("ユーザ"):
+            symbolName = "person.crop.circle"
+        case let value where value.contains("clock") || value.contains("時計"):
+            symbolName = "clock"
+        case let value where value.contains("siri"):
+            symbolName = "siri"
+        case let value where value.contains("timemachine") || value.contains("time machine"):
+            symbolName = "clock.arrow.circlepath"
+        case let value where value.contains("eject") || value.contains("取り出"):
+            symbolName = "eject.fill"
+        case let value where value.contains("keyboard") || value.contains("inputmenu")
+            || value.contains("キーボード") || value.contains("入力メニュー"):
+            symbolName = "keyboard"
+        case let value where value.contains("accessibility") || value.contains("アクセシビリティ"):
+            symbolName = "accessibility"
+        default:
+            symbolName = nil
+        }
+
+        guard let symbolName else { return nil }
+        return NSImage(systemSymbolName: symbolName, accessibilityDescription: name)
     }
 }
 
@@ -135,6 +218,8 @@ enum MenuBarScanner {
                 id: "\(app.processIdentifier):\(name):\(dupIndex)",
                 pid: app.processIdentifier,
                 appName: name,
+                axIdentifier: identifier,
+                ownerBundleIdentifier: app.bundleIdentifier?.lowercased(),
                 frame: frame,
                 isMovable: !Self.pinnedIdentifiers.contains(identifier ?? ""),
                 isHidden: false
