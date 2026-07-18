@@ -1,5 +1,7 @@
 # Conductor
 
+![Conductor overview](assets/conductor-overview.png)
+
 A simple menu bar icon manager for macOS — a lightweight, free take on Bartender.
 
 Conductor lives in your menu bar, lists every status bar icon, and lets you
