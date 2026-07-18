@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build universal release app
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          ARCHS: arm64 x86_64
+          CODESIGN_IDENTITY: "-"
+        run: ./scripts/build-app.sh
+
+      - name: Verify and package app
+        shell: bash
+        run: |
+          codesign --verify --deep --strict --verbose=2 dist/Conductor.app
+          test "$(plutil -extract CFBundleShortVersionString raw dist/Conductor.app/Contents/Info.plist)" = "${{ steps.version.outputs.version }}"
+          file dist/Conductor.app/Contents/MacOS/Conductor | grep -q "arm64"
+          file dist/Conductor.app/Contents/MacOS/Conductor | grep -q "x86_64"
+          archive="Conductor-${{ steps.version.outputs.version }}-macOS.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/Conductor.app "dist/$archive"
+          cd dist
+          shasum -a 256 "$archive" > "$archive.sha256"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Conductor-${{ steps.version.outputs.version }}-macOS
+          path: |
+            dist/Conductor-*-macOS.zip
+            dist/Conductor-*-macOS.zip.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/Conductor-*-macOS.zip \
+            dist/Conductor-*-macOS.zip.sha256 \
+            --verify-tag \
+            --generate-notes \
+            --title "Conductor $GITHUB_REF_NAME"

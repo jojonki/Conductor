@@ -4,14 +4,26 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-swift build -c release
+VERSION="${VERSION:-1.0.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-1}"
+ARCHS="${ARCHS:-}"
+
+BUILD_ARGS=(-c release)
+if [ -n "$ARCHS" ]; then
+    for arch in $ARCHS; do
+        BUILD_ARGS+=(--arch "$arch")
+    done
+fi
+
+swift build "${BUILD_ARGS[@]}"
+BIN_DIR=$(swift build "${BUILD_ARGS[@]}" --show-bin-path)
 
 APP="dist/Conductor.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-cp .build/release/Conductor "$APP/Contents/MacOS/Conductor"
-cp -R .build/release/Conductor_Conductor.bundle "$APP/Contents/Resources/"
+cp "$BIN_DIR/Conductor" "$APP/Contents/MacOS/Conductor"
+cp -R "$BIN_DIR/Conductor_Conductor.bundle" "$APP/Contents/Resources/"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -28,9 +40,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key>
     <string>Conductor</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>VERSION_PLACEHOLDER</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>BUILD_PLACEHOLDER</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>
@@ -47,16 +59,26 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
+
 # Prefer a real signing identity: its designated requirement is stable across
 # rebuilds, so TCC permissions (Accessibility etc.) survive. Ad-hoc signing
 # changes the cdhash every build and silently invalidates granted permissions.
-IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
-    | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)
-if [ -n "$IDENTITY" ]; then
-    codesign --force --sign "$IDENTITY" --identifier com.jonki.conductor "$APP"
+IDENTITY="${CODESIGN_IDENTITY:-}"
+if [ -z "$IDENTITY" ]; then
+    IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null \
+        | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)
+fi
+if [ "$IDENTITY" = "-" ]; then
+    codesign --force --deep --sign - "$APP"
+    echo "Signed ad-hoc (permissions will reset on every rebuild)"
+elif [ -n "$IDENTITY" ]; then
+    codesign --force --deep --options runtime --sign "$IDENTITY" \
+        --identifier com.jonki.conductor "$APP"
     echo "Signed with: $IDENTITY"
 else
-    codesign --force --sign - "$APP"
+    codesign --force --deep --sign - "$APP"
     echo "Signed ad-hoc (permissions will reset on every rebuild)"
 fi
 

@@ -7,6 +7,15 @@ show/hide and reorder them from a single popover.
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue) ![Swift](https://img.shields.io/badge/Swift-5.10-orange)
 
+## Download
+
+Download the latest `Conductor-*-macOS.zip` from
+[GitHub Releases](https://github.com/jojonki/Conductor/releases), unzip it, and
+move `Conductor.app` to Applications.
+
+Release builds are currently ad-hoc signed rather than Apple-notarized. On the
+first launch, Control-click the app, choose **Open**, then confirm **Open**.
+
 ## Features
 
 - **Icon list** — enumerates all menu bar status items (via the Accessibility
@@ -37,6 +46,15 @@ where the CG window list attributes every status item to Control Center.
 ```bash
 ./scripts/build-app.sh     # builds dist/Conductor.app (release)
 open dist/Conductor.app
+```
+
+To publish a release, push a semantic-version tag. GitHub Actions builds a
+universal macOS app (Apple Silicon + Intel), adds the version from the tag, and
+publishes the ZIP and its SHA-256 checksum:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 Or during development: `swift run`.
