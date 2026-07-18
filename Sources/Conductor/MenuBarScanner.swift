@@ -24,7 +24,17 @@ struct MenuBarIcon: Identifiable, Equatable {
     }
 
     var appIcon: NSImage? {
-        NSRunningApplication(processIdentifier: pid)?.icon
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+
+        // Menu bar helpers are often bare executables or nested Helper.app
+        // bundles. Their NSRunningApplication icon is commonly the generic
+        // executable icon, so prefer the outer containing application.
+        if let applicationURL = Self.containingApplicationURL(
+            from: app.executableURL ?? app.bundleURL
+        ) {
+            return NSWorkspace.shared.icon(forFile: applicationURL.path)
+        }
+        return app.icon
     }
 
     /// A functional icon for Apple's built-in menu extras. Most of these are
@@ -48,7 +58,23 @@ struct MenuBarIcon: Identifiable, Equatable {
     private static let systemMenuExtraBundleIdentifiers: Set<String> = [
         "com.apple.controlcenter",
         "com.apple.systemuiserver",
+        "com.apple.textinputmenuagent",
     ]
+
+    private static func containingApplicationURL(from url: URL?) -> URL? {
+        guard var candidate = url?.standardizedFileURL else { return nil }
+        var applicationURL: URL?
+
+        while candidate.path != "/" {
+            if candidate.pathExtension.lowercased() == "app" {
+                // Keep walking so nested Electron-style Helper.app bundles
+                // resolve to the user-facing outer application.
+                applicationURL = candidate
+            }
+            candidate.deleteLastPathComponent()
+        }
+        return applicationURL
+    }
 
     private static func systemItemIcon(identifier: String, name: String) -> NSImage? {
         let key = identifier + " " + name
@@ -93,8 +119,9 @@ struct MenuBarIcon: Identifiable, Equatable {
         case let value where value.contains("eject") || value.contains("取り出"):
             symbolName = "eject.fill"
         case let value where value.contains("keyboard") || value.contains("inputmenu")
-            || value.contains("キーボード") || value.contains("入力メニュー"):
-            symbolName = "keyboard"
+            || value.contains("textinput") || value.contains("キーボード")
+            || value.contains("入力メニュー") || name == "abc":
+            symbolName = name == "abc" ? "textformat.abc" : "keyboard"
         case let value where value.contains("accessibility") || value.contains("アクセシビリティ"):
             symbolName = "accessibility"
         default:
