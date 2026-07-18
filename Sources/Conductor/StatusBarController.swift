@@ -30,6 +30,8 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
         if let button = mainItem.button {
             button.image = Self.mainIcon()
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleProportionallyDown
             button.target = self
             button.action = #selector(mainButtonClicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -150,12 +152,15 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     // MARK: - Assets
 
     private static func mainIcon() -> NSImage {
-        guard let url = Bundle.module.url(forResource: "MenuBarIcon", withExtension: "png"),
-              let image = NSImage(contentsOf: url) else {
-            return NSImage(systemSymbolName: "menubar.rectangle",
-                           accessibilityDescription: "Conductor")!
-        }
-        image.size = NSSize(width: 18, height: 18)
+        let image = Bundle.module.url(forResource: "MenuBarIcon", withExtension: "png")
+            .flatMap(NSImage.init(contentsOf:))
+            ?? NSImage(systemSymbolName: "menubar.rectangle",
+                       accessibilityDescription: "Conductor")!
+
+        // Keep one point of breathing room above and below in the menu bar.
+        // The source silhouette reaches the bottom edge of its canvas, so at
+        // 18 pt it appears lower than neighboring system status-item icons.
+        image.size = NSSize(width: 16, height: 16)
         image.isTemplate = true
         image.accessibilityDescription = "Conductor"
         return image
