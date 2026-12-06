@@ -6,6 +6,9 @@ struct MenuBarIcon: Identifiable, Equatable {
     let id: String
     let pid: pid_t
     let appName: String
+    /// Optional disambiguating label (e.g. `AXHelp` like "CPU: Mini") when an
+    /// app exposes multiple status items with the same name.
+    let detail: String?
     /// Accessibility identifier of the status item. Unlike its displayed
     /// name, this remains stable when the system language changes.
     let axIdentifier: String?
@@ -20,7 +23,12 @@ struct MenuBarIcon: Identifiable, Equatable {
     var isHidden: Bool
 
     static func == (lhs: MenuBarIcon, rhs: MenuBarIcon) -> Bool {
-        lhs.id == rhs.id && lhs.frame == rhs.frame && lhs.isHidden == rhs.isHidden
+        lhs.id == rhs.id
+            && lhs.appName == rhs.appName
+            && lhs.detail == rhs.detail
+            && lhs.frame == rhs.frame
+            && lhs.isMovable == rhs.isMovable
+            && lhs.isHidden == rhs.isHidden
     }
 
     var appIcon: NSImage? {
@@ -57,6 +65,7 @@ struct MenuBarIcon: Identifiable, Equatable {
 
     private static let systemMenuExtraBundleIdentifiers: Set<String> = [
         "com.apple.controlcenter",
+        "com.apple.menubaragent",
         "com.apple.systemuiserver",
         "com.apple.textinputmenuagent",
     ]
@@ -101,10 +110,23 @@ struct MenuBarIcon: Identifiable, Equatable {
             || value.contains("サウンド") || value.contains("音量"):
             symbolName = "speaker.wave.2.fill"
         case let value where value.contains("nowplaying") || value.contains("now playing")
-            || value.contains("再生中"):
+            || value.contains("now-playing") || value.contains("再生中"):
             symbolName = "play.fill"
+        case let value where value.contains("display.lock") || value.contains("lock screen")
+            || value.contains("画面をロック"):
+            symbolName = "lock.fill"
+        case let value where value.contains("dark-mode") || value.contains("dark mode")
+            || value.contains("ダークモード"):
+            symbolName = "circle.lefthalf.filled"
+        case let value where value.contains("stagemanager") || value.contains("stage manager")
+            || value.contains("ステージマネージャ"):
+            symbolName = "squares.leading.rectangle"
+        case let value where value.contains("live-activity") || value.contains("live activity")
+            || value.contains("ライブアクティビティ"):
+            symbolName = "dot.radiowaves.left.and.right"
         case let value where value.contains("screenmirroring") || value.contains("screen mirroring")
-            || value.contains("display") || value.contains("画面ミラーリング"):
+            || value.contains("screen-mirroring") || value.contains("display")
+            || value.contains("画面ミラーリング"):
             symbolName = "rectangle.on.rectangle"
         case let value where value.contains("vpn"):
             symbolName = "lock.shield"
@@ -211,48 +233,114 @@ enum MenuBarScanner {
         ) == .success, let children = childrenRef as? [AXUIElement]
         else { return result }
 
-        var seenNames: [String: Int] = [:]
-        for item in children {
-            guard let frame = frame(of: item), frame.width > 0, frame.height > 0,
-                  frame.minY < 60
-            else { continue }
+        struct RawItem {
+            let name: String
+            let help: String?
+            let identifier: String?
+            let frame: CGRect
+        }
 
-            let title = string(of: item, kAXTitleAttribute)
-            let description = string(of: item, kAXDescriptionAttribute)
+        var rawItems: [RawItem] = []
+        var nameCounts: [String: Int] = [:]
+        for child in children {
+            let wrapperFrame = frame(of: child)
+            for item in unwrapGroupContainers(child) {
+                guard let itemFrame = frame(of: item) ?? wrapperFrame,
+                      itemFrame.width > 0, itemFrame.height > 0,
+                      itemFrame.minY < 60
+                else { continue }
 
-            if app.processIdentifier == myPid {
-                if description == Self.separatorAXDescription {
-                    result.separatorFrame = frame
-                } else {
-                    result.mainButtonFrame = frame
+                let title = string(of: item, kAXTitleAttribute)
+                let description = string(of: item, kAXDescriptionAttribute)
+
+                if app.processIdentifier == myPid {
+                    if description == Self.separatorAXDescription {
+                        result.separatorFrame = itemFrame
+                    } else {
+                        result.mainButtonFrame = itemFrame
+                    }
+                    continue
                 }
-                continue
+
+                // Prefer the AX description (Control Center modules put their
+                // real name there), then the app name; drop dynamic state
+                // suffixes like "Wi‑Fi, connected, 3 bars".
+                let rawName = [description, app.localizedName, title]
+                    .compactMap { $0 }
+                    .first { !$0.isEmpty } ?? "Unknown"
+                let name = rawName.components(separatedBy: ",")[0]
+                    .trimmingCharacters(in: .whitespaces)
+                let help = string(of: item, kAXHelpAttribute)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let identifier = string(of: item, "AXIdentifier")
+
+                nameCounts[name, default: 0] += 1
+                rawItems.append(RawItem(
+                    name: name,
+                    help: help?.isEmpty == false ? help : nil,
+                    identifier: identifier,
+                    frame: itemFrame
+                ))
+            }
+        }
+
+        let ownerBundleID = app.bundleIdentifier?.lowercased()
+        var seenKeys: [String: Int] = [:]
+        for item in rawItems {
+            let detail: String?
+            if nameCounts[item.name, default: 0] > 1,
+               let help = item.help,
+               help.caseInsensitiveCompare(item.name) != .orderedSame {
+                detail = help
+            } else {
+                detail = nil
             }
 
-            // Prefer the AX description (Control Center modules put their
-            // real name there), then the app name; drop dynamic state
-            // suffixes like "Wi‑Fi, connected, 3 bars".
-            let rawName = [description, app.localizedName, title]
-                .compactMap { $0 }
-                .first { !$0.isEmpty } ?? "Unknown"
-            let name = rawName.components(separatedBy: ",")[0]
-                .trimmingCharacters(in: .whitespaces)
-            let dupIndex = seenNames[name, default: 0]
-            seenNames[name] = dupIndex + 1
+            let baseKey = item.identifier ?? detail ?? item.name
+            let dupIndex = seenKeys[baseKey, default: 0]
+            seenKeys[baseKey] = dupIndex + 1
 
-            let identifier = string(of: item, "AXIdentifier")
             result.icons.append(MenuBarIcon(
-                id: "\(app.processIdentifier):\(name):\(dupIndex)",
+                id: "\(app.processIdentifier):\(baseKey):\(dupIndex)",
                 pid: app.processIdentifier,
-                appName: name,
-                axIdentifier: identifier,
-                ownerBundleIdentifier: app.bundleIdentifier?.lowercased(),
-                frame: frame,
-                isMovable: !Self.pinnedIdentifiers.contains(identifier ?? ""),
+                appName: item.name,
+                detail: detail,
+                axIdentifier: item.identifier,
+                ownerBundleIdentifier: ownerBundleID,
+                frame: item.frame,
+                isMovable: !Self.pinnedIdentifiers.contains(item.identifier ?? ""),
                 isHidden: false
             ))
         }
         return result
+    }
+
+    /// On macOS 27+, `MenuBarAgent` wraps Control Center and menu extra items
+    /// inside an anonymous `AXGroup` (`AXHostingView`) container whose own
+    /// attributes are empty. Descend through such wrappers to reach the actual
+    /// `AXMenuBarItem` / `AXButton`, while never descending into an element
+    /// that already represents a status item itself.
+    private static func unwrapGroupContainers(_ element: AXUIElement, depth: Int = 0) -> [AXUIElement] {
+        guard depth < 3 else { return [element] }
+        guard string(of: element, kAXRoleAttribute) == kAXGroupRole as String else {
+            return [element]
+        }
+
+        let hasOwnIdentity = [
+            string(of: element, kAXDescriptionAttribute),
+            string(of: element, kAXTitleAttribute),
+            string(of: element, "AXIdentifier"),
+        ].contains { ($0 ?? "").isEmpty == false }
+        guard !hasOwnIdentity else { return [element] }
+
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, kAXChildrenAttribute as CFString, &childrenRef
+        ) == .success, let children = childrenRef as? [AXUIElement], !children.isEmpty
+        else { return [element] }
+
+        let unwrapped = children.flatMap { unwrapGroupContainers($0, depth: depth + 1) }
+        return unwrapped.isEmpty ? [element] : unwrapped
     }
 
     // MARK: - AX helpers

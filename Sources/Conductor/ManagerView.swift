@@ -181,9 +181,18 @@ private struct IconRow: View {
     var body: some View {
         HStack(spacing: 10) {
             iconThumbnail
-            Text(icon.appName)
-                .font(.callout)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(icon.appName)
+                    .font(.callout)
+                    .lineLimit(1)
+                if let detail = icon.detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
             Spacer()
             if icon.isMovable {
                 Button {

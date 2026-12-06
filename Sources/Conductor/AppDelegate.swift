@@ -53,7 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if command == "dumpraw" {
             // The model state as the UI currently shows it — no rescan.
             for icon in model.icons {
-                dlog("Conductor: raw icon '\(icon.appName)' x=\(icon.frame.minX) hidden=\(icon.isHidden) movable=\(icon.isMovable)")
+                let detail = icon.detail.map { " (\($0))" } ?? ""
+                dlog("Conductor: raw icon '\(icon.appName)\(detail)' x=\(icon.frame.minX) hidden=\(icon.isHidden) movable=\(icon.isMovable)")
             }
             return
         }
@@ -65,7 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.setCollapsed(false)
         case "dump":
             for icon in model.icons {
-                dlog("Conductor: icon '\(icon.appName)' x=\(icon.frame.minX) hidden=\(icon.isHidden)")
+                let detail = icon.detail.map { " (\($0))" } ?? ""
+                dlog("Conductor: icon '\(icon.appName)\(detail)' x=\(icon.frame.minX) hidden=\(icon.isHidden) movable=\(icon.isMovable) sysIcon=\(icon.systemItemIcon != nil)")
             }
         default:
             let parts = command.split(separator: ":", maxSplits: 1).map(String.init)
