@@ -4,6 +4,9 @@ import ApplicationServices
 /// One third-party icon (status item) living in the menu bar.
 struct MenuBarIcon: Identifiable, Equatable {
     let id: String
+    /// Stable key across launches, resolution changes, and dynamic label
+    /// updates (e.g. weather / input source) for persisting hidden state.
+    let hideKey: String
     let pid: pid_t
     let appName: String
     /// Optional disambiguating label (e.g. `AXHelp` like "CPU: Mini") when an
@@ -12,44 +15,89 @@ struct MenuBarIcon: Identifiable, Equatable {
     /// Accessibility identifier of the status item. Unlike its displayed
     /// name, this remains stable when the system language changes.
     let axIdentifier: String?
-    /// Bundle identifier of the process exposing the status item.
+    /// Bundle identifier of the process exposing the status item (exact case).
     let ownerBundleIdentifier: String?
     /// Frame in global CoreGraphics coordinates (origin top-left).
     let frame: CGRect
     /// False for items the window server pins in place (Control Center,
     /// Clock) — even a real ⌘-drag cannot move them, so hiding is impossible.
     let isMovable: Bool
-    /// True when the item sits left of Conductor's separator (the hidden zone).
+    /// True for Conductor's own menu bar button (movable, but always kept visible).
+    let isSelf: Bool
+    /// True when the item sits left of Conductor's separator (macOS <=26) or
+    /// is natively hidden via `MenuBarAgent` (macOS 27+).
     var isHidden: Bool
+
+    /// How macOS 27's `NativeMenuBarHider` targets this item, or `nil` if the
+    /// item is pinned (Clock/Control Center), is Conductor itself, or is a
+    /// Control Center extra without a `MBSystemItemIdentifier` (e.g. Focus,
+    /// Now Playing, Lock Screen).
+    var nativeHideTarget: NativeHideTarget? {
+        guard isMovable, !isSelf else { return nil }
+        let lowerBundle = ownerBundleIdentifier?.lowercased() ?? ""
+        if Self.controlCenterOwnedBundles.contains(lowerBundle) {
+            guard let sysID = Self.systemItemRawValue(
+                identifier: axIdentifier?.lowercased() ?? "",
+                name: appName.lowercased()
+            ) else {
+                return nil
+            }
+            guard !NativeMenuBarHider.alwaysAllowedSystemItemIDs.contains(sysID) else {
+                return nil
+            }
+            return .systemItem(sysID)
+        }
+        guard let bundleID = ownerBundleIdentifier, !bundleID.isEmpty else {
+            return nil
+        }
+        return .bundleIdentifier(bundleID)
+    }
+
+    /// True for Control Center extras (Focus, Now Playing, Lock Screen, etc.)
+    /// that `MenuBarAgent` has no `MBSystemItemIdentifier` for, so macOS hides
+    /// them automatically while any native hiding assertion is active.
+    var isUnlistedControlCenterExtra: Bool {
+        guard isMovable else { return false }
+        let lowerBundle = ownerBundleIdentifier?.lowercased() ?? ""
+        return Self.controlCenterOwnedBundles.contains(lowerBundle) && nativeHideTarget == nil
+    }
 
     static func == (lhs: MenuBarIcon, rhs: MenuBarIcon) -> Bool {
         lhs.id == rhs.id
+            && lhs.hideKey == rhs.hideKey
             && lhs.appName == rhs.appName
             && lhs.detail == rhs.detail
             && lhs.frame == rhs.frame
             && lhs.isMovable == rhs.isMovable
+            && lhs.isSelf == rhs.isSelf
             && lhs.isHidden == rhs.isHidden
     }
 
     var appIcon: NSImage? {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
-
-        // Menu bar helpers are often bare executables or nested Helper.app
-        // bundles. Their NSRunningApplication icon is commonly the generic
-        // executable icon, so prefer the outer containing application.
-        if let applicationURL = Self.containingApplicationURL(
-            from: app.executableURL ?? app.bundleURL
-        ) {
-            return NSWorkspace.shared.icon(forFile: applicationURL.path)
+        if pid > 0, let app = NSRunningApplication(processIdentifier: pid) {
+            // Menu bar helpers are often bare executables or nested Helper.app
+            // bundles. Their NSRunningApplication icon is commonly the generic
+            // executable icon, so prefer the outer containing application.
+            if let applicationURL = Self.containingApplicationURL(
+                from: app.executableURL ?? app.bundleURL
+            ) {
+                return NSWorkspace.shared.icon(forFile: applicationURL.path)
+            }
+            return app.icon
         }
-        return app.icon
+        if let bundleID = ownerBundleIdentifier,
+           let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return NSWorkspace.shared.icon(forFile: appURL.path)
+        }
+        return nil
     }
 
     /// A functional icon for Apple's built-in menu extras. Most of these are
     /// exposed by the same Control Center process, whose application icon is
     /// not representative of the individual Wi-Fi, Battery, Focus, etc. item.
     var systemItemIcon: NSImage? {
-        guard Self.systemMenuExtraBundleIdentifiers.contains(ownerBundleIdentifier ?? "")
+        let lowerBundle = ownerBundleIdentifier?.lowercased() ?? ""
+        guard Self.systemMenuExtraBundleIdentifiers.contains(lowerBundle)
                 || (axIdentifier?.hasPrefix("com.apple.menuextra.") == true),
               let image = Self.systemItemIcon(
                 identifier: axIdentifier?.lowercased() ?? "",
@@ -63,12 +111,69 @@ struct MenuBarIcon: Identifiable, Equatable {
         return copy
     }
 
+    /// Creates a synthetic row for an item that `MenuBarAgent` removed from
+    /// `AXExtrasMenuBar` while natively hidden, so it stays visible and
+    /// restorable in Conductor's Hidden section.
+    static func syntheticHidden(from record: HiddenItemRecord) -> MenuBarIcon {
+        let livePID = record.bundleIdentifier.flatMap {
+            NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.processIdentifier
+        } ?? 0
+        return MenuBarIcon(
+            id: "hidden:\(record.target.storageKey)",
+            hideKey: record.target.storageKey,
+            pid: livePID,
+            appName: record.appName,
+            detail: record.detail,
+            axIdentifier: record.axIdentifier,
+            ownerBundleIdentifier: record.bundleIdentifier,
+            frame: .zero,
+            isMovable: true,
+            isSelf: false,
+            isHidden: true
+        )
+    }
+
+    private static let controlCenterOwnedBundles: Set<String> = [
+        "com.apple.controlcenter",
+        "com.apple.menubaragent",
+        "com.apple.systemuiserver",
+    ]
+
     private static let systemMenuExtraBundleIdentifiers: Set<String> = [
         "com.apple.controlcenter",
         "com.apple.menubaragent",
         "com.apple.systemuiserver",
         "com.apple.textinputmenuagent",
     ]
+
+    private static func systemItemRawValue(identifier: String, name: String) -> Int? {
+        let key = identifier + " " + name
+        if key.contains("battery") || key.contains("バッテリー") { return 0 }
+        if key.contains("bluetooth") { return 1 }
+        if key.contains("clock") || key.contains("時計") { return 2 }
+        if key.contains("screen-mirroring") || key.contains("screenmirroring")
+            || key.contains("screen mirroring") || key.contains("画面ミラーリング") {
+            return 10
+        }
+        if (key.contains("display") || key.contains("ディスプレイ"))
+            && !key.contains("display.lock") && !key.contains("lock screen") {
+            return 3
+        }
+        if key.contains("keyboard") || key.contains("キーボード") { return 4 }
+        if key.contains("volume") || key.contains("sound")
+            || key.contains("サウンド") || key.contains("音量") {
+            return 5
+        }
+        if key.contains("airport") || key.contains("wifi")
+            || key.contains("wi-fi") || key.contains("wi‑fi") {
+            return 6
+        }
+        if key.contains("controlcenter") || key.contains("control center")
+            || key.contains("コントロールセンター") {
+            return 8
+        }
+        return nil
+    }
 
     private static func containingApplicationURL(from url: URL?) -> URL? {
         guard var candidate = url?.standardizedFileURL else { return nil }
@@ -172,6 +277,28 @@ enum MenuBarScanner {
     static let separatorAXDescription = "Conductor Separator"
     static let mainButtonAXDescription = "Conductor"
 
+    /// Localized labels for macOS 27's built-in menu bar overflow toggle
+    /// button ("Show Hidden Menu Bar Items" / "Hide Menu Bar Items"), loaded
+    /// from MenuBarAgent so filtering works in every system language.
+    private static let overflowToggleLabels: Set<String> = {
+        var labels: Set<String> = [
+            "Show Hidden Menu Bar Items",
+            "Hide Menu Bar Items",
+        ]
+        if let bundle = Bundle(path: "/System/Library/CoreServices/MenuBarAgent.app") {
+            for key in [
+                "menuBar.showOverflowItemsAccessibilityLabel",
+                "menuBar.hideOverflowItemsAccessibilityLabel",
+            ] {
+                let localized = bundle.localizedString(forKey: key, value: nil, table: "MenuBarCore")
+                if !localized.isEmpty, localized != key {
+                    labels.insert(localized)
+                }
+            }
+        }
+        return labels
+    }()
+
     /// System items macOS pins in place; identified by AXIdentifier so the
     /// check is locale-independent.
     private static let pinnedIdentifiers: Set<String> = [
@@ -253,13 +380,13 @@ enum MenuBarScanner {
                 let title = string(of: item, kAXTitleAttribute)
                 let description = string(of: item, kAXDescriptionAttribute)
 
-                if app.processIdentifier == myPid {
+                let isSelfApp = app.processIdentifier == myPid
+                if isSelfApp {
                     if description == Self.separatorAXDescription {
                         result.separatorFrame = itemFrame
-                    } else {
-                        result.mainButtonFrame = itemFrame
+                        continue
                     }
-                    continue
+                    result.mainButtonFrame = itemFrame
                 }
 
                 // Prefer the AX description (Control Center modules put their
@@ -274,6 +401,16 @@ enum MenuBarScanner {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let identifier = string(of: item, "AXIdentifier")
 
+                // Skip macOS 27's built-in overflow chevron and tiny privacy
+                // indicator dots (e.g. "Location is in use", 8 pt wide)
+                // exposed by MenuBarAgent.
+                if app.bundleIdentifier?.lowercased() == "com.apple.menubaragent" {
+                    if (identifier == nil && Self.overflowToggleLabels.contains(name))
+                        || itemFrame.width < 12 {
+                        continue
+                    }
+                }
+
                 nameCounts[name, default: 0] += 1
                 rawItems.append(RawItem(
                     name: name,
@@ -284,7 +421,9 @@ enum MenuBarScanner {
             }
         }
 
-        let ownerBundleID = app.bundleIdentifier?.lowercased()
+        let exactBundleID = app.bundleIdentifier
+        let bundlePrefix = exactBundleID?.lowercased() ?? app.localizedName?.lowercased() ?? "pid:\(app.processIdentifier)"
+        let singleItemApp = rawItems.count == 1
         var seenKeys: [String: Int] = [:]
         for item in rawItems {
             let detail: String?
@@ -300,15 +439,28 @@ enum MenuBarScanner {
             let dupIndex = seenKeys[baseKey, default: 0]
             seenKeys[baseKey] = dupIndex + 1
 
+            let hideKey: String
+            if let identifier = item.identifier, !identifier.isEmpty {
+                hideKey = "\(bundlePrefix)#id:\(identifier)"
+            } else if let detail {
+                hideKey = "\(bundlePrefix)#detail:\(detail)"
+            } else if singleItemApp {
+                hideKey = bundlePrefix
+            } else {
+                hideKey = "\(bundlePrefix)#name:\(item.name):\(dupIndex)"
+            }
+
             result.icons.append(MenuBarIcon(
                 id: "\(app.processIdentifier):\(baseKey):\(dupIndex)",
+                hideKey: hideKey,
                 pid: app.processIdentifier,
                 appName: item.name,
                 detail: detail,
                 axIdentifier: item.identifier,
-                ownerBundleIdentifier: ownerBundleID,
+                ownerBundleIdentifier: exactBundleID,
                 frame: item.frame,
                 isMovable: !Self.pinnedIdentifiers.contains(item.identifier ?? ""),
+                isSelf: app.processIdentifier == myPid,
                 isHidden: false
             ))
         }

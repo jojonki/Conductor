@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ManagerView: View {
     @ObservedObject var model: BarModel
+    @State private var launchAtLogin = LoginItem.isEnabled
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,6 +31,7 @@ struct ManagerView: View {
             footer
         }
         .frame(width: 340, height: 460)
+        .onAppear { launchAtLogin = LoginItem.isEnabled }
         .overlay {
             if model.isBusy {
                 ZStack {
@@ -53,20 +55,26 @@ struct ManagerView: View {
             Text("Conductor")
                 .font(.headline)
             Spacer()
-            Toggle(isOn: Binding(
-                get: { model.isCollapsed },
-                set: { model.setCollapsed($0) }
-            )) {
-                Text("Collapse")
-                    .font(.caption)
+            if model.usesNativeHiding || model.supportsSeparatorHiding {
+                Toggle(isOn: Binding(
+                    get: { model.isCollapsed },
+                    set: { model.setCollapsed($0) }
+                )) {
+                    Text(model.usesNativeHiding ? "Hide" : "Collapse")
+                        .font(.caption)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .help(model.usesNativeHiding
+                      ? "Hide or temporarily reveal all icons in the Hidden section"
+                      : "Collapse hides everything left of the ❘ separator")
             }
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .help("Collapse hides everything left of the ❘ separator")
 
             Button {
-                model.refresh()
-                Task { await model.loadPreviews() }
+                Task {
+                    await model.refreshOffMain()
+                    await model.loadPreviews()
+                }
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
@@ -118,24 +126,32 @@ struct ManagerView: View {
                     model.reorder(in: .visible, from: source, to: destination)
                 }
                 if model.visibleIcons.isEmpty {
-                    emptyRow("No visible third-party icons found.")
+                    emptyRow("No visible icons found.")
                 }
             } header: {
                 sectionHeader("Visible", systemImage: "eye")
             }
 
-            Section {
-                ForEach(model.hiddenIcons) { icon in
-                    IconRow(model: model, icon: icon)
+            if model.usesNativeHiding || model.supportsSeparatorHiding {
+                Section {
+                    if model.supportsSeparatorHiding {
+                        ForEach(model.hiddenIcons) { icon in
+                            IconRow(model: model, icon: icon)
+                        }
+                        .onMove { source, destination in
+                            model.reorder(in: .hidden, from: source, to: destination)
+                        }
+                    } else {
+                        ForEach(model.hiddenIcons) { icon in
+                            IconRow(model: model, icon: icon)
+                        }
+                    }
+                    if model.hiddenIcons.isEmpty {
+                        emptyRow("Nothing hidden yet — click an eye to hide an icon.")
+                    }
+                } header: {
+                    sectionHeader("Hidden", systemImage: "eye.slash")
                 }
-                .onMove { source, destination in
-                    model.reorder(in: .hidden, from: source, to: destination)
-                }
-                if model.hiddenIcons.isEmpty {
-                    emptyRow("Nothing hidden yet — click an eye to hide an icon.")
-                }
-            } header: {
-                sectionHeader("Hidden", systemImage: "eye.slash")
             }
         }
         .listStyle(.inset)
@@ -144,9 +160,36 @@ struct ManagerView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Drag rows to reorder · click the eye to show/hide")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            HStack {
+                Text(model.usesNativeHiding || model.supportsSeparatorHiding
+                     ? "Drag rows to reorder · click the eye to show/hide"
+                     : "Drag rows to reorder icons in the menu bar")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if !model.supportsSeparatorHiding {
+                    Spacer()
+                    Button("Settings…") {
+                        model.openMenuBarSettings()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption2)
+                    .help("Open macOS Menu Bar Settings")
+                }
+            }
+            Toggle(isOn: Binding(
+                get: { launchAtLogin },
+                set: { newValue in
+                    if let error = LoginItem.setEnabled(newValue) {
+                        model.statusMessage = error
+                    }
+                    launchAtLogin = LoginItem.isEnabled
+                }
+            )) {
+                Text("Launch at login")
+                    .font(.caption2)
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
             if !model.screenRecordingGranted {
                 Button("Enable real icon previews (Screen Recording)…") {
                     model.requestPreviews()
@@ -194,7 +237,31 @@ private struct IconRow: View {
                 }
             }
             Spacer()
-            if icon.isMovable {
+            if !icon.isMovable {
+                Image(systemName: "lock.fill")
+                    .foregroundStyle(.tertiary)
+                    .help("macOS pins this item in place — it can't be hidden or moved.")
+            } else if icon.isSelf {
+                Text("This app")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .help("Conductor's own icon — drag to reorder, always kept visible.")
+            } else if model.usesNativeHiding {
+                if icon.nativeHideTarget != nil {
+                    Button {
+                        model.setHidden(icon, hidden: !icon.isHidden)
+                    } label: {
+                        Image(systemName: icon.isHidden ? "eye" : "eye.slash")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(icon.isHidden ? "Show this icon" : "Hide this icon")
+                } else if icon.isUnlistedControlCenterExtra {
+                    Image(systemName: "slider.horizontal.3")
+                        .foregroundStyle(.tertiary)
+                        .help("macOS hides this Control Center extra automatically while Hide is on — manage it in Menu Bar Settings.")
+                }
+            } else if model.supportsSeparatorHiding {
                 Button {
                     model.setHidden(icon, hidden: !icon.isHidden)
                 } label: {
@@ -203,10 +270,6 @@ private struct IconRow: View {
                 }
                 .buttonStyle(.borderless)
                 .help(icon.isHidden ? "Show this icon" : "Hide this icon")
-            } else {
-                Image(systemName: "lock.fill")
-                    .foregroundStyle(.tertiary)
-                    .help("macOS pins this item in place — it can't be hidden or moved.")
             }
         }
         .padding(.vertical, 1)

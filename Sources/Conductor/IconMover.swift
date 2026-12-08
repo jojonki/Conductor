@@ -40,14 +40,26 @@ enum IconMover {
     /// `variant` is a debug knob (command "tm:<name>,<flags>"): s=session tap,
     /// p=pid, w=30ms wait between posts, i=down at the item's own position,
     /// d=insert a dragged event, 1=single mouse up. Production default "sp".
+    /// Returns true when individual status items are exposed as layer-25
+    /// windows (macOS 26 and earlier). macOS 27+ renders the trailing menu bar
+    /// inside MenuBarAgent's single menu bar window, so targeted window-ID
+    /// events are unavailable.
+    static func hasStatusWindows() -> Bool {
+        !statusWindows().isEmpty
+    }
+
     static func moveItem(matching itemFrame: CGRect, toX endX: CGFloat, sourcePID: pid_t,
                          variant: String = "sp") -> Bool {
         // The bar may still be settling from a collapse/expand — give the
         // expected window a brief chance to arrive at the scanned position.
         var windows: [StatusWindow] = []
         var matched: StatusWindow?
-        for _ in 0..<10 {
+        for attempt in 0..<10 {
             windows = statusWindows()
+            if windows.isEmpty && attempt == 0 {
+                dlog("IconMover: no layer-25 status windows present")
+                return false
+            }
             if let candidate = windows.min(by: {
                 abs($0.frame.midX - itemFrame.midX) < abs($1.frame.midX - itemFrame.midX)
             }), abs(candidate.frame.midX - itemFrame.midX) < 6 {
@@ -307,15 +319,33 @@ enum IconMover {
         post(.leftMouseDown, start)
         usleep(30_000)
 
-        let steps = 3
+        // macOS 27's MenuBarAgent starts the drag session asynchronously when
+        // it receives the first dragged event (~35–50 ms before performDrag is
+        // ready) and drops dragged events posted in the meantime. Nudge off
+        // `start` to kick off the session, wait for performDrag to engage, then
+        // sweep smoothly to `end`.
+        let dx = end.x - start.x
+        let nudgeOffset: CGFloat
+        if dx > 0 {
+            nudgeOffset = min(10, dx)
+        } else if dx < 0 {
+            nudgeOffset = max(-10, dx)
+        } else {
+            nudgeOffset = 0
+        }
+        let nudgePoint = CGPoint(x: start.x + nudgeOffset, y: start.y)
+        post(.leftMouseDragged, nudgePoint)
+        usleep(100_000)
+
+        let steps = 8
         for i in 1...steps {
             let t = CGFloat(i) / CGFloat(steps)
-            let p = CGPoint(x: start.x + (end.x - start.x) * t,
+            let p = CGPoint(x: nudgePoint.x + (end.x - nudgePoint.x) * t,
                             y: start.y + (end.y - start.y) * t)
             post(.leftMouseDragged, p)
-            usleep(8_000)
+            usleep(12_000)
         }
-        usleep(30_000)
+        usleep(40_000)
         post(.leftMouseUp, end)
         usleep(20_000)
 

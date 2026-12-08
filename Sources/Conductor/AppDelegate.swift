@@ -12,6 +12,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Permissions.promptForAccessibilityIfNeeded()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        statusBarController?.shutdown()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -41,13 +45,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] note in
             let command = note.object as? String ?? ""
             Task { @MainActor in
-                self?.handleCommand(command)
+                await self?.handleCommand(command)
             }
         }
     }
 
     @MainActor
-    private func handleCommand(_ command: String) {
+    private func handleCommand(_ command: String) async {
         guard let model = statusBarController?.model else { return }
         dlog("Conductor: command '\(command)'")
         if command == "dumpraw" {
@@ -58,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
-        model.refresh()
+        await model.refreshOffMain()
         switch command {
         case "collapse":
             model.setCollapsed(true)

@@ -31,4 +31,9 @@ enum Permissions {
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
         NSWorkspace.shared.open(url)
     }
+
+    static func openMenuBarSettings() {
+        let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension")!
+        NSWorkspace.shared.open(url)
+    }
 }

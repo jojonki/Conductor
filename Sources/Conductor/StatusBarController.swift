@@ -1,32 +1,40 @@
 import AppKit
 import SwiftUI
 
-/// Owns the two status items (main button + separator) and the manager popover.
+/// Owns the status items and the manager popover.
 ///
-/// Hiding works Hidden Bar-style: icons the user marks as hidden are ⌘-dragged
-/// to the left of the separator item. Collapsing stretches the separator to
-/// 10000 pt, which pushes everything left of it off screen.
+/// On macOS 26 and earlier, hiding works Hidden Bar-style: icons the user marks
+/// as hidden are ⌘-dragged to the left of a separator item, and collapsing
+/// stretches that separator to 10000 pt to push them off screen.
+/// On macOS 27+, `MenuBarAgent` rejects oversized separators, so Conductor
+/// omits the separator and hides individual icons natively via
+/// `NativeMenuBarHider` (`MenuBarClientCore`).
 @MainActor
 final class StatusBarController: NSObject, NSPopoverDelegate {
     static let expandedLength: CGFloat = 12
     static let collapsedLength: CGFloat = 10000
 
     private let mainItem: NSStatusItem
-    private let separatorItem: NSStatusItem
+    private let separatorItem: NSStatusItem?
+    private let nativeHider: NativeMenuBarHider?
     private let popover = NSPopover()
     let model = BarModel()
     private var clickMonitor: Any?
 
     override init() {
         // Created right-to-left: the main button first so it stays rightmost,
-        // then the separator lands on its left.
+        // then the separator (on macOS <=26) lands on its left.
         mainItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        separatorItem = NSStatusBar.system.statusItem(withLength: Self.expandedLength)
+        separatorItem = BarModel.supportsSeparatorHiding
+            ? NSStatusBar.system.statusItem(withLength: Self.expandedLength)
+            : nil
+        nativeHider = BarModel.usesNativeHiding ? NativeMenuBarHider() : nil
         super.init()
 
         model.controller = self
+        model.nativeHider = nativeHider
         mainItem.autosaveName = "conductor-main"
-        separatorItem.autosaveName = "conductor-separator"
+        separatorItem?.autosaveName = "conductor-separator"
 
         if let button = mainItem.button {
             button.image = Self.mainIcon()
@@ -37,7 +45,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.toolTip = "Conductor — manage menu bar icons"
         }
-        if let button = separatorItem.button {
+        if let button = separatorItem?.button {
             button.image = Self.separatorImage()
             button.target = self
             button.action = #selector(separatorClicked)
@@ -49,12 +57,16 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: ManagerView(model: model))
 
-        // Start expanded and only apply a saved collapsed state once the menu
-        // bar layout has settled — collapsing during launch corrupts the
-        // item's remembered geometry on macOS 26.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+        // On macOS 26, wait briefly before collapsing so launch geometry
+        // settles; on macOS 27+, apply saved native hiding right away.
+        let delay: TimeInterval = BarModel.usesNativeHiding ? 0.3 : 2.0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.model.restoreCollapseState()
         }
+    }
+
+    func shutdown() {
+        nativeHider?.invalidateAll()
     }
 
     // MARK: - Status item actions
@@ -75,7 +87,6 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else if let button = mainItem.button {
-            model.refresh()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
             NSApp.activate(ignoringOtherApps: true)
             // macOS 26 anchors popovers to the status item's proxy window at
@@ -87,15 +98,33 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
                                                   y: top - window.frame.height))
                 }
             }
-            Task { await model.loadPreviews() }
+            Task {
+                await model.refreshOffMain()
+                await model.loadPreviews()
+            }
         }
     }
 
     private func showContextMenu() {
         let menu = NSMenu()
-        let collapseTitle = model.isCollapsed ? "Expand Hidden Icons" : "Collapse Hidden Icons"
-        menu.addItem(withTitle: collapseTitle,
-                     action: #selector(separatorClicked), keyEquivalent: "").target = self
+        if BarModel.usesNativeHiding {
+            let title = model.isCollapsed ? "Show Hidden Icons" : "Hide Selected Icons"
+            menu.addItem(withTitle: title,
+                         action: #selector(separatorClicked), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Menu Bar Settings…",
+                         action: #selector(openMenuBarSettings), keyEquivalent: "").target = self
+        } else if BarModel.supportsSeparatorHiding {
+            let title = model.isCollapsed ? "Expand Hidden Icons" : "Collapse Hidden Icons"
+            menu.addItem(withTitle: title,
+                         action: #selector(separatorClicked), keyEquivalent: "").target = self
+        } else {
+            menu.addItem(withTitle: "Menu Bar Settings…",
+                         action: #selector(openMenuBarSettings), keyEquivalent: "").target = self
+        }
+        let loginItem = menu.addItem(withTitle: "Launch at Login",
+                                     action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        loginItem.target = self
+        loginItem.state = LoginItem.isEnabled ? .on : .off
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Conductor",
                      action: #selector(quit), keyEquivalent: "q").target = self
@@ -105,6 +134,16 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         mainItem.menu = nil
     }
 
+    @objc private func openMenuBarSettings() {
+        model.openMenuBarSettings()
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        if let error = LoginItem.setEnabled(!LoginItem.isEnabled) {
+            model.statusMessage = error
+        }
+    }
+
     @objc private func quit() {
         NSApp.terminate(nil)
     }
@@ -112,12 +151,12 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     // MARK: - Collapse & geometry
 
     func applyCollapsed(_ collapsed: Bool) {
-        separatorItem.length = collapsed ? Self.collapsedLength : Self.expandedLength
+        separatorItem?.length = collapsed ? Self.collapsedLength : Self.expandedLength
     }
 
     /// Separator frame in global CoreGraphics coordinates (origin top-left).
     func separatorCGFrame() -> CGRect? {
-        guard let window = separatorItem.button?.window else { return nil }
+        guard let window = separatorItem?.button?.window else { return nil }
         let frame = window.frame
         let primaryHeight = NSScreen.screens.first { $0.frame.origin == .zero }?.frame.height
             ?? NSScreen.main?.frame.height ?? 0
